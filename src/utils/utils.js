@@ -34,6 +34,18 @@ export const calculateContainerWeight = (container) => {
 };
 
 /**
+ * Returns true if dropping `item` into `container` would exceed maxCapacity.
+ * Uses item.weight directly. Always returns false when maxCapacity is undefined (no limit).
+ * @param {object} container - Target container with items array and optional maxCapacity
+ * @param {object} item - Item being dropped, with weight property
+ * @returns {boolean}
+ */
+export const wouldExceedCapacity = (container, item) => {
+  if (container.maxCapacity === undefined) return false;
+  return calculateContainerWeight(container) + item.weight > container.maxCapacity;
+};
+
+/**
  * Parse weight input string to pounds
  * Now expects direct pound values (e.g., "5" = 5 lbs)
  * @param {string} weightString - Weight input string

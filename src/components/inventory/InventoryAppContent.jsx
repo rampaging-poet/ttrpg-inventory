@@ -1,4 +1,11 @@
 import { useState, useEffect, useCallback } from "react";
+import {
+  DndContext,
+  DragOverlay,
+  PointerSensor,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
 import { initializeApp } from "firebase/app";
 import { getAuth, signInAnonymously, onAuthStateChanged } from "firebase/auth";
 import {
@@ -28,11 +35,19 @@ import { TransferAllItemsModal } from "./TransferAllItemsModal";
 import { ImportItemsModal } from "./ImportItemsModal";
 import { HelpModal } from "./HelpModal";
 import { PartyConfigModal } from "./PartyConfigModal";
-import { calculateContainerWeight, formatWeight, formatWeightValue } from "../../utils/utils";
+import { DraggableItemRow } from "./DraggableItemRow";
+import { DroppableContainer } from "./DroppableContainer";
+import {
+  calculateContainerWeight,
+  formatWeight,
+  formatWeightValue,
+  wouldExceedCapacity,
+} from "../../utils/utils";
 import { formatCoins } from "../../utils/coins";
 import {
   PartyConfigContext,
   DEFAULT_PARTY_CONFIG,
+  useFormatWeight,
 } from "../../contexts/PartyConfigContext";
 
 const generateId = () => crypto.randomUUID();
@@ -44,6 +59,35 @@ const calculateCharacterTotalWeight = (char) => {
     0,
   );
 };
+
+function DragGhostItem({ item }) {
+  const formatPartyWeight = useFormatWeight();
+
+  return (
+    <div className="flex items-center bg-gray-600 rounded-md shadow-lg opacity-80 px-3 py-2 min-w-[200px] cursor-grabbing">
+      <span
+        className={`text-base flex-1 ${
+          item.isUnidentified
+            ? "text-purple-300"
+            : item.itemType === "coins"
+              ? "text-yellow-300"
+              : item.itemType === "treasure"
+                ? "text-emerald-300"
+                : "text-white"
+        }`}
+      >
+        {item.isUnidentified && <span className="mr-1">?</span>}
+        {item.itemType === "treasure" && <span className="mr-1">*</span>}
+        {item.itemType === "coins" && item.coins
+          ? `$ ${formatCoins(item.coins)}`
+          : item.name}
+      </span>
+      <span className="text-yellow-200 text-sm font-medium ml-2">
+        {formatPartyWeight(item.weight)}
+      </span>
+    </div>
+  );
+}
 
 export default function InventoryAppContent({ firebaseConfig, appId, db: dbProp, auth: authProp }) {
   const { partyId } = useParams();
@@ -128,6 +172,13 @@ export default function InventoryAppContent({ firebaseConfig, appId, db: dbProp,
 
   const [partyConfig, setPartyConfig] = useState(DEFAULT_PARTY_CONFIG);
   const [showPartyConfigModal, setShowPartyConfigModal] = useState(false);
+   
+  const [activeItem, setActiveItem] = useState(null);
+  const [dragTransferPreset, setDragTransferPreset] = useState(null);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
+  );
 
   const formatPartyWeight = useCallback(
     (val) => formatWeight(val, partyConfig.weightUnit || DEFAULT_PARTY_CONFIG.weightUnit),
@@ -1625,6 +1676,59 @@ export default function InventoryAppContent({ firebaseConfig, appId, db: dbProp,
     },
     [db, userId, appId, partyId, addAuditLogEntry, partyConfig.coinsPerWeightUnit],
   );
+  
+  const handleDragStart = useCallback((event) => {
+    const item = event.active.data.current?.item;
+    if (item) setActiveItem(item);
+  }, []);
+
+  const handleDragEnd = useCallback(
+    ({ active, over }) => {
+      setActiveItem(null);
+      if (!over?.data.current) return;
+
+      const { itemId, charId: srcCharId, containerId: srcContainerId, item } =
+        active.data.current || {};
+      const {
+        charId: tgtCharId,
+        containerId: tgtContainerId,
+        container: tgtContainer,
+      } = over.data.current;
+
+      if (!itemId || !item) return;
+
+      if (srcCharId === tgtCharId && srcContainerId === tgtContainerId) return;
+
+      const isCoinsOrTreasure =
+        item.itemType === "coins" || item.itemType === "treasure";
+
+      if (!isCoinsOrTreasure || !wouldExceedCapacity(tgtContainer, item)) {
+        handleTransferItem(
+          itemId,
+          srcCharId,
+          srcContainerId,
+          tgtCharId,
+          tgtContainerId,
+        );
+      } else {
+        setSelectedItemForDetails({
+          item,
+          charId: srcCharId,
+          containerId: srcContainerId,
+        });
+        setDragTransferPreset({
+          charId: tgtCharId,
+          containerId: tgtContainerId,
+        });
+        setShowItemDetailsModal(true);
+      }
+    },
+    [handleTransferItem],
+  );
+
+  const handleDragCancel = useCallback(() => {
+    setActiveItem(null);
+  }, []);
 
   // Handler to move an item up or down within a container
   const handleMoveItem = useCallback(
@@ -2138,7 +2242,9 @@ export default function InventoryAppContent({ firebaseConfig, appId, db: dbProp,
           onClose={() => {
             setShowItemDetailsModal(false);
             setSelectedItemForDetails(null);
+            setDragTransferPreset(null);
           }}
+          transferPreset={dragTransferPreset}
           item={liveItem}
           onSaveDescription={(itemId, newName, newWeight, newDescription) =>
             updateItemDescription(itemId, newName, newWeight, newDescription)
@@ -2307,6 +2413,12 @@ export default function InventoryAppContent({ firebaseConfig, appId, db: dbProp,
         </div>
       </div>
 
+      <DndContext
+        sensors={sensors}
+        onDragStart={handleDragStart}
+        onDragEnd={handleDragEnd}
+        onDragCancel={handleDragCancel}
+      >
       <div>
         {characters.length === 0 ? (
           <p className="text-center text-gray-400 text-xl">
@@ -2370,8 +2482,11 @@ export default function InventoryAppContent({ firebaseConfig, appId, db: dbProp,
                       currentContainerWeight > container.maxCapacity;
 
                     return (
-                      <div
+						<DroppableContainer
                         key={container.id}
+                        charId={char.id}
+                        containerId={container.id}
+                        container={container}						
                         className={`bg-gray-700 rounded-lg p-2 shadow-md transition-all duration-200
                                                     ${isOverCapacity ? "border-4 border-red-500" : "border border-gray-600"}
                                                 `}
@@ -2422,65 +2537,28 @@ export default function InventoryAppContent({ firebaseConfig, appId, db: dbProp,
                                 </p>
                               ) : (
                                 (container.items || []).map((item, index, items) => (
-                                  <div
-                                    key={item.id}
-                                    className="flex items-center bg-gray-600 rounded-md shadow-sm transition-all duration-200 hover:bg-gray-500"
-                                  >
-                                    {/* Reorder buttons */}
-                                    <div className="flex flex-col border-r border-gray-500">
-                                      <button
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          handleMoveItem(char.id, container.id, item.id, 'up');
-                                        }}
-                                        disabled={index === 0}
-                                        className={`px-1 py-0.5 text-xs ${index === 0 ? 'text-gray-500 cursor-not-allowed' : 'text-gray-300 hover:text-white hover:bg-gray-500'}`}
-                                        title="Move up"
-                                      >
-                                        ▲
-                                      </button>
-                                      <button
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          handleMoveItem(char.id, container.id, item.id, 'down');
-                                        }}
-                                        disabled={index === items.length - 1}
-                                        className={`px-1 py-0.5 text-xs ${index === items.length - 1 ? 'text-gray-500 cursor-not-allowed' : 'text-gray-300 hover:text-white hover:bg-gray-500'}`}
-                                        title="Move down"
-                                      >
-                                        ▼
-                                      </button>
-                                    </div>
-                                    {/* Item content */}
-                                    <div
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setSelectedItemForDetails({
-                                          item,
-                                          charId: char.id,
-                                          containerId: container.id,
-                                        });
-                                        setShowItemDetailsModal(true);
-                                      }}
-                                      className="flex-1 flex justify-between items-center px-3 py-2 cursor-pointer"
-                                    >
-                                      <span className={`text-base ${
-                                        item.isUnidentified ? 'text-purple-300' :
-                                        item.itemType === 'coins' ? 'text-yellow-300' :
-                                        item.itemType === 'treasure' ? 'text-emerald-300' :
-                                        'text-white'
-                                      }`}>
-                                        {item.isUnidentified && <span className="mr-1">?</span>}
-                                        {item.itemType === 'treasure' && <span className="mr-1">*</span>}
-                                        {item.itemType === 'coins' && item.coins
-                                          ? `$ ${formatCoins(item.coins)}`
-                                          : item.name}
-                                      </span>
-                                      <span className="text-yellow-200 text-sm font-medium">
-                                        {formatPartyWeight(item.weight)}
-                                      </span>
-                                    </div>
-                                  </div>
+                                  <DraggableItemRow
+                                    item={item}
+                                    charId={char.id}
+                                    containerId={container.id}
+                                    index={index}
+                                    itemsLength={items.length}
+                                    onMoveUp={() =>
+                                      handleMoveItem(char.id, container.id, item.id, "up")
+                                    }
+                                    onMoveDown={() =>
+                                      handleMoveItem(char.id, container.id, item.id, "down")
+                                    }
+                                    onItemClick={() => {
+                                      setDragTransferPreset(null);
+                                      setSelectedItemForDetails({
+                                        item,
+                                        charId: char.id,
+                                        containerId: container.id,
+                                      });
+                                      setShowItemDetailsModal(true);
+                                    }}
+                                  />                               
                                 ))
                               )}
                             </div>
@@ -2512,7 +2590,7 @@ export default function InventoryAppContent({ firebaseConfig, appId, db: dbProp,
                             </div>
                           </>
                         )}
-                      </div>
+                      </DroppableContainer>
                     );
                   })}
                   <button
@@ -2534,6 +2612,10 @@ export default function InventoryAppContent({ firebaseConfig, appId, db: dbProp,
           </div>
         )}
       </div>
+      <DragOverlay>
+        {activeItem ? <DragGhostItem item={activeItem} /> : null}
+      </DragOverlay>
+      </DndContext>
 
       <footer className="mt-12 pt-6 border-t border-gray-700 flex justify-center items-center gap-6 text-sm text-gray-400">
         <button

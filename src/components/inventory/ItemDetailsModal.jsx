@@ -19,6 +19,7 @@ export const ItemDetailsModal = ({
   currentContainerId,
   onTransfer,
   onIdentify,
+  transferPreset,
 }) => {
   const formatWeight = useFormatWeight();
   const { weightUnit, coinsPerWeightUnit } = usePartyConfig();
@@ -70,9 +71,11 @@ export const ItemDetailsModal = ({
     setEditedName(item ? item.name : "");
     setEditedWeightString(item ? String(item.weight || 0) : "");
     setIsEditing(false);
-    setShowTransfer(false);
-    setSelectedCharacterId('');
-    setSelectedContainerId('');
+    if (!transferPreset) {
+      setShowTransfer(false);
+      setSelectedCharacterId('');
+      setSelectedContainerId('');
+    }
 
     // Reset item type editing state
     setEditedItemType(item?.itemType || 'normal');
@@ -101,7 +104,15 @@ export const ItemDetailsModal = ({
     setTransferCopper(0);
     setTransferQuantity(1);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [itemId, show]);
+  }, [itemId, show, transferPreset]);
+
+  useEffect(() => {
+    if (transferPreset && show) {
+      setShowTransfer(true);
+      setSelectedCharacterId(transferPreset.charId);
+      setSelectedContainerId(transferPreset.containerId);
+    }
+  }, [transferPreset, show]);
 
   // Close on escape key
   useEffect(() => {
@@ -123,7 +134,10 @@ export const ItemDetailsModal = ({
         ? containers.filter(c => c.id !== currentContainerId)
         : containers;
       if (availableContainers.length > 0) {
-        setSelectedContainerId(availableContainers[0].id);
+        setSelectedContainerId((prev) => {
+          if (prev && availableContainers.some((c) => c.id === prev)) return prev;
+          return availableContainers[0].id;
+        });
       } else {
         setSelectedContainerId('');
       }
